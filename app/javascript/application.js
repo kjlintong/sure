@@ -6,19 +6,25 @@ import HwComboboxController from "controllers/hw_combobox_controller";
 // Fix hotwire_combobox race condition: when typing quickly, a slow response for
 // an early query (e.g. "A") can overwrite the correct results for the final query
 // (e.g. "AAPL"). We abort the previous in-flight request whenever a new one fires,
-// so stale Turbo Stream responses never reach the DOM.
-const originalFilterAsync = HwComboboxController.prototype._filterAsync;
+// so stale Turbo Stream responses never reach the DOM. The aborted request's
+// callback must also be removed from hotwire_combobox's queue; otherwise every
+// later callback waits behind it and custom/new values are never selected.
 HwComboboxController.prototype._filterAsync = async function(inputType) {
   if (this._searchAbortController) {
     this._searchAbortController.abort();
+    if (this._searchAbortCallbackId) {
+      this._dequeueCallback(this._searchAbortCallbackId);
+      this._searchAbortCallbackId = null;
+    }
   }
   this._searchAbortController = new AbortController();
+  this._searchAbortCallbackId = this._enqueueCallback();
 
   const query = {
     q: this._fullQuery,
     input_type: inputType,
     for_id: this.element.dataset.asyncId,
-    callback_id: this._enqueueCallback()
+    callback_id: this._searchAbortCallbackId
   };
 
   const url = new URL(this.asyncSrcValue, window.location.origin);
@@ -37,7 +43,7 @@ HwComboboxController.prototype._filterAsync = async function(inputType) {
       credentials: "same-origin"
     });
 
-    if (response.ok) {
+    if (response.ok && !this._searchAbortController.signal.aborted) {
       await Turbo.renderStreamMessage(await response.text());
     }
   } catch (e) {
